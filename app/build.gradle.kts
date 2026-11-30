@@ -6,11 +6,11 @@ plugins {
 }
 
 // Where the app connects by default. Override without editing code:
-//   ./gradlew installDebug -PfocusroomServer=https://focusroom-xxxx.onrender.com
+//   ./gradlew installDebug -PfocusroomServer=https://focusroom-sp86.onrender.com
 // or put focusroomServer=... in ~/.gradle/gradle.properties. It can also be changed
 // inside the app (Settings), which is handy for the Mac fallback.
 val defaultServer: String = (project.findProperty("focusroomServer") as String?)
-    ?: "https://focusroom.onrender.com"
+    ?: "https://focusroom-sp86.onrender.com"
 
 android {
     namespace = "io.github.ishaansingla.focusroom"
