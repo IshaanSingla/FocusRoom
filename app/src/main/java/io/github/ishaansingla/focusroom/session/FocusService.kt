@@ -12,7 +12,15 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.ProcessLifecycleOwner
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import io.github.ishaansingla.focusroom.call.CallActionReceiver
+import io.github.ishaansingla.focusroom.call.CallPhase
+import io.github.ishaansingla.focusroom.call.CallUiState
 import androidx.lifecycle.lifecycleScope
 import io.github.ishaansingla.focusroom.FocusRoomApplication
 import io.github.ishaansingla.focusroom.MainActivity
@@ -49,6 +57,8 @@ class FocusService : LifecycleService() {
         if (lastNotified == null) {
             lastNotified = ""
             lifecycleScope.launch { loop() }
+            // React to calls the moment the room socket hears about them (no polling delay).
+            lifecycleScope.launch { (application as FocusRoomApplication).calls.state.collect(::onCallState) }
         }
         return START_NOT_STICKY // after a process death there's no session to resume
     }
@@ -91,6 +101,91 @@ class FocusService : LifecycleService() {
             }
             delay(1_000)
         }
+    }
+
+    // --- calls ------------------------------------------------------------------
+
+    private var notifiedCallId: String? = null
+    private var callTypes: Int = 0
+
+    private fun appOnScreen(): Boolean =
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    private fun onCallState(call: CallUiState) {
+        val nm = getSystemService(NotificationManager::class.java)
+        // Incoming: the app shows its own ringing screen when it's open; otherwise a notification.
+        if (call.phase == CallPhase.INCOMING && !appOnScreen()) {
+            if (notifiedCallId != call.callId) {
+                notifiedCallId = call.callId
+                nm.notify(CALL_ID, incomingCallNotification(call))
+            }
+        } else if (notifiedCallId != null) {
+            notifiedCallId = null
+            nm.cancel(CALL_ID)
+        }
+        // While in a call, Android needs the service to be a "microphone" (and "camera") service,
+        // or it silences the mic when the screen turns off.
+        val inCall = call.phase == CallPhase.OUTGOING || call.phase == CallPhase.CONNECTING || call.phase == CallPhase.IN_CALL
+        val wanted = when {
+            Build.VERSION.SDK_INT < 34 -> 0
+            !inCall -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                (if (call.cameraOn) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+        }
+        if (Build.VERSION.SDK_INT >= 34 && wanted != callTypes) {
+            try {
+                startForeground(NOTIFICATION_ID, build("In a call", null, null), wanted)
+                callTypes = wanted
+            } catch (e: Exception) {
+                // Not allowed right now (e.g. app in background): the call still works while the app is open.
+            }
+        }
+    }
+
+    private fun incomingCallNotification(call: CallUiState): Notification {
+        val caller = Person.Builder().setName(call.callerName).setImportant(true).build()
+        val open = PendingIntent.getActivity(
+            this, 10,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        if (!call.ring) {
+            // Focus block: no ringing, just a quiet way in.
+            return NotificationCompat.Builder(this, CHANNEL_ALERTS_QUIET)
+                .setSmallIcon(R.drawable.ic_stat_focus)
+                .setContentTitle("${call.callerName} started a ${if (call.video) "video" else "voice"} call")
+                .setContentText("You're in a focus block, so it won't ring. Tap to join.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setTimeoutAfter(60_000)
+                .build()
+        }
+        val answer = PendingIntent.getActivity(
+            this, 11,
+            Intent(this, MainActivity::class.java)
+                .setAction(CallActionReceiver.ACTION_ACCEPT)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val decline = PendingIntent.getBroadcast(
+            this, 12,
+            Intent(this, CallActionReceiver::class.java).setAction(CallActionReceiver.ACTION_DECLINE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_stat_focus)
+            .setContentTitle(call.callerName)
+            .setContentText("Incoming ${if (call.video) "video" else "voice"} call · FocusRoom")
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, decline, answer))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setFullScreenIntent(open, true)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setTimeoutAfter(35_000)
+            .build()
+        notification.flags = notification.flags or Notification.FLAG_INSISTENT // keep ringing until answered
+        return notification
     }
 
     private fun onPhaseChanged(nowFocus: Boolean) {
@@ -149,6 +244,9 @@ class FocusService : LifecycleService() {
     companion object {
         private const val CHANNEL_SESSION = "session"
         private const val CHANNEL_ALERTS = "phase_alerts"
+        private const val CHANNEL_CALLS = "calls"
+        private const val CHANNEL_ALERTS_QUIET = "calls_quiet"
+        private const val CALL_ID = 3
         private const val NOTIFICATION_ID = 1
         private const val ALERT_ID = 2
 
@@ -162,6 +260,26 @@ class FocusService : LifecycleService() {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ALERTS, "Focus and break alerts", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "When focus turns into a break, and back"
+                },
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_CALLS, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Calls from people in your room (only rings during breaks)"
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    vibrationPattern = longArrayOf(0, 800, 600, 800, 600)
+                    enableVibration(true)
+                },
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ALERTS_QUIET, "Calls during focus", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Calls started while you're in a focus block (silent)"
+                    setSound(null, null)
                 },
             )
         }

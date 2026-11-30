@@ -41,6 +41,9 @@ FOCUS_MIN_RANGE = (5, 120)  # minutes
 BREAK_MIN_RANGE = (1, 30)
 DAY_MS = 24 * 3_600_000
 
+# An unanswered call stops ringing after this long.
+RING_TIMEOUT_MS = 30_000
+
 # A participant whose connection dropped is kept this long, so a flaky network
 # or a quick app switch doesn't make them vanish and reappear.
 RECONNECT_GRACE_MS = 90_000
@@ -127,6 +130,32 @@ class Participant:
 
 
 @dataclass
+class Call:
+    """A voice/video call in a private room. The media itself goes through LiveKit."""
+
+    id: str
+    by: str
+    by_name: str
+    video: bool
+    started_at: int
+    joined: set[str] = field(default_factory=set)
+    declined: set[str] = field(default_factory=set)
+    # Someone other than the caller picked up at some point.
+    answered: bool = False
+
+    def public(self) -> dict:
+        return {
+            "id": self.id,
+            "by": self.by,
+            "by_name": self.by_name,
+            "video": self.video,
+            "started_at": self.started_at,
+            "joined": sorted(self.joined),
+            "declined": sorted(self.declined),
+        }
+
+
+@dataclass
 class Room:
     code: str
     cycle_start: int | None
@@ -139,6 +168,12 @@ class Room:
     participants: dict[str, Participant] = field(default_factory=dict)
     feed: deque = field(default_factory=lambda: deque(maxlen=FEED_LENGTH))
     next_note_id: int = 1
+    call: Call | None = None
+
+    @property
+    def call_room_name(self) -> str | None:
+        """The LiveKit room for the current call: unique per call, so old passes are useless."""
+        return f"fr-{self.code}-{self.call.id}" if self.call else None
 
     def phase_at(self, now: int) -> tuple[str, int]:
         """("focus" | "break" | "waiting", milliseconds left in that phase)."""
@@ -165,6 +200,7 @@ class Room:
             "call_url": call_url,
             "participants": [p.public() for p in people],
             "feed": list(self.feed),
+            "call": self.call.public() if self.call else None,
         }
 
     def pick_new_host(self) -> None:
@@ -324,6 +360,65 @@ class Registry:
         room.feed.append(item)
         return item
 
+    # --- calls -------------------------------------------------------------
+
+    def start_call(self, room: Room, pid: str, video: object) -> Call | None:
+        """Start a call that rings everyone else in the room. One call per room at a time."""
+        caller = room.participants.get(pid)
+        if room.permanent or caller is None or room.call is not None:
+            return None
+        room.call = Call(
+            id=secrets.token_hex(4),
+            by=pid,
+            by_name=caller.name,
+            video=video is True,
+            started_at=self.clock(),
+            joined={pid},
+        )
+        return room.call
+
+    def join_call(self, room: Room, pid: str) -> bool:
+        if room.call is None or pid not in room.participants:
+            return False
+        room.call.joined.add(pid)
+        room.call.declined.discard(pid)
+        if pid != room.call.by:
+            room.call.answered = True
+        return True
+
+    def decline_call(self, room: Room, pid: str) -> bool:
+        call = room.call
+        if call is None or pid not in room.participants or pid in call.joined or pid in call.declined:
+            return False
+        call.declined.add(pid)
+        return True
+
+    def leave_call(self, room: Room, pid: str) -> bool:
+        """Hang up. Returns True if that ended the call.
+
+        A call ends when nobody is left, or, once it has been answered, when only one
+        person is left (nobody to talk to, like a phone call).
+        """
+        call = room.call
+        if call is None or pid not in call.joined:
+            return False
+        call.joined.discard(pid)
+        if not call.joined or (call.answered and len(call.joined) < 2):
+            room.call = None
+            return True
+        return False
+
+    def sweep_calls(self) -> list[tuple[Room, Call]]:
+        """End calls nobody answered within RING_TIMEOUT_MS. Returns (room, missed call)."""
+        now = self.clock()
+        missed = []
+        for room in self.rooms.values():
+            call = room.call
+            if call is not None and not call.answered and now - call.started_at > RING_TIMEOUT_MS:
+                room.call = None
+                missed.append((room, call))
+        return missed
+
     def disconnect(self, room: Room, pid: str) -> bool:
         participant = room.participants.get(pid)
         if participant is None or not participant.connected:
@@ -334,6 +429,7 @@ class Registry:
         return True
 
     def leave(self, room: Room, pid: str) -> Participant | None:
+        self.leave_call(room, pid)
         removed = room.participants.pop(pid, None)
         if not room.participants and not room.permanent:
             self.rooms.pop(room.code, None)
@@ -355,6 +451,7 @@ class Registry:
                 if not p.connected and now - p.last_seen > RECONNECT_GRACE_MS
             ]
             for p in gone:
+                self.leave_call(room, p.id)
                 del room.participants[p.id]
             if not room.permanent and not room.participants and (gone or now - room.created_at > EMPTY_ROOM_TTL_MS):
                 del self.rooms[code]

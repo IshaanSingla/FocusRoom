@@ -29,6 +29,10 @@ sealed interface RoomEvent {
     data class Started(val name: String) : RoomEvent
     data class TimerChanged(val name: String) : RoomEvent
     data class Cheer(val fromName: String, val toName: String, val toMe: Boolean, val emoji: String) : RoomEvent
+    data class CallStarted(val name: String) : RoomEvent
+    data class CallDeclined(val name: String) : RoomEvent
+    data class CallEnded(val name: String) : RoomEvent
+    data class CallMissed(val name: String) : RoomEvent
 }
 
 data class RoomState(
@@ -59,6 +63,10 @@ class RoomClient(
 
     private val _events = MutableSharedFlow<RoomEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<RoomEvent> = _events.asSharedFlow()
+
+    private val _callTokens = MutableSharedFlow<ServerMessage.CallToken>(extraBufferCapacity = 4)
+    /** Passes into a LiveKit call, sent after we start or answer one. */
+    val callTokens: SharedFlow<ServerMessage.CallToken> = _callTokens.asSharedFlow()
 
     private val lock = Any()
     private var socket: WebSocket? = null
@@ -96,6 +104,11 @@ class RoomClient(
     fun startTogether() = send(ClientMessages.start)
 
     fun setTimer(focusMin: Int, breakMin: Int) = send(ClientMessages.timer(focusMin, breakMin))
+
+    fun startCall(video: Boolean) = send(ClientMessages.callStart(video))
+    fun joinCall() = send(ClientMessages.callJoin)
+    fun declineCall() = send(ClientMessages.callDecline)
+    fun leaveCall() = send(ClientMessages.callLeave)
 
     /** Tell the room we're leaving on purpose, then close. */
     fun leave() {
@@ -207,6 +220,7 @@ class RoomClient(
                 is ServerMessage.RoomUpdate -> _state.update {
                     it.copy(room = message.room, clockOffsetMs = message.serverNow - now)
                 }
+                is ServerMessage.CallToken -> _callTokens.tryEmit(message)
                 is ServerMessage.Pong -> _state.update { it.copy(clockOffsetMs = message.serverNow - now) }
                 is ServerMessage.Cheer -> {
                     val you = _state.value.you
@@ -222,6 +236,10 @@ class RoomClient(
                             "done" -> RoomEvent.Done(message.name)
                             "started" -> RoomEvent.Started(message.name)
                             "timer" -> RoomEvent.TimerChanged(message.name)
+                            "call_started" -> RoomEvent.CallStarted(message.name)
+                            "call_declined" -> RoomEvent.CallDeclined(message.name)
+                            "call_ended" -> RoomEvent.CallEnded(message.name)
+                            "call_missed" -> RoomEvent.CallMissed(message.name)
                             else -> null
                         }?.let { _events.tryEmit(it) }
                     }

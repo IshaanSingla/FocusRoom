@@ -15,6 +15,8 @@ client → server
   {"type": "note", "text": "Finished Q1 and Q2"}      one-line update for the room feed
   {"type": "start"}                                    host starts a waiting private room
   {"type": "timer", "focus_min": 50, "break_min": 10}  host changes lengths while waiting
+  {"type": "call_start", "video": true}                ring everyone in a private room
+  {"type": "call_join"} / {"type": "call_decline"} / {"type": "call_leave"}
   {"type": "ping"}
   {"type": "leave"}
 
@@ -24,6 +26,10 @@ server → client
   {"type": "event", "kind": "joined" | "left" | "done" | "started" | "timer",
    "id": "<participant id>", "name": "...", "server_now": ms}
   {"type": "cheer", "from": id, "from_name": "...", "to": id, "to_name": "...", "emoji": "👏", "server_now": ms}
+  {"type": "call_token", "call_id": "...", "url": "wss://…", "token": "<jwt>"}  your pass into the call
+  events also include "call_declined" (to the caller), "call_ended", "call_missed"
+  room.call is {"id", "by", "by_name", "video", "started_at", "joined": [...], "declined": [...]} or null;
+  room.calls says whether in-app calls are available in this room.
   {"type": "pong", "server_now": ms}
   {"type": "error", "code": "...", "message": "..."}
 
@@ -46,6 +52,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from starlette.websockets import WebSocketState
 
+from .livekit_token import make_token
 from .rooms import (
     MAIN_CODE,
     NAME_MAX,
@@ -68,6 +75,17 @@ MAX_MESSAGE_CHARS = 2_000
 # Video/voice calls for private rooms run on a public Jitsi server; the app only
 # opens the link. meet.jit.si makes the first person log in, this one doesn't.
 JITSI_BASE = os.environ.get("JITSI_BASE", "https://meet.ffmuc.net").rstrip("/")
+
+# In-app calls (LiveKit). Set these three on the host (Render → Environment). Without
+# them, private rooms fall back to the Jitsi link above.
+LIVEKIT_URL = os.environ.get("LIVEKIT_URL", "")
+LIVEKIT_API_KEY = os.environ.get("LIVEKIT_API_KEY", "")
+LIVEKIT_API_SECRET = os.environ.get("LIVEKIT_API_SECRET", "")
+
+
+def calls_enabled() -> bool:
+    return bool(LIVEKIT_URL and LIVEKIT_API_KEY and LIVEKIT_API_SECRET)
+
 
 # Close codes in the 4000–4999 range are application-defined.
 CLOSE_REPLACED = 4000
@@ -95,7 +113,18 @@ async def broadcast(room: Room, message: dict, *, skip: str | None = None) -> No
 
 
 def snapshot(room: Room) -> dict:
-    return room.snapshot(registry.clock(), JITSI_BASE)
+    in_app = calls_enabled() and not room.permanent
+    snap = room.snapshot(registry.clock(), None if in_app else JITSI_BASE)
+    snap["calls"] = in_app
+    return snap
+
+
+async def send_call_token(room: Room, pid: str, ws: WebSocket) -> None:
+    person = room.participants[pid]
+    token = make_token(
+        LIVEKIT_API_KEY, LIVEKIT_API_SECRET, identity=pid, name=person.name, room=room.call_room_name
+    )
+    await send(ws, {"type": "call_token", "call_id": room.call.id, "url": LIVEKIT_URL, "token": token})
 
 
 def room_message(room: Room) -> dict:
@@ -115,6 +144,9 @@ async def sweeper() -> None:
                 continue
             for person in gone:
                 await broadcast(room, event_message("left", person.id, person.name))
+            await broadcast(room, room_message(room))
+        for room, call in registry.sweep_calls():
+            await broadcast(room, event_message("call_missed", call.by, call.by_name))
             await broadcast(room, room_message(room))
         for code in list(connections):
             if code not in registry.rooms and not connections[code]:
@@ -263,9 +295,32 @@ async def handle(room: Room, pid: str, ws: WebSocket, message: dict) -> bool:
         if registry.set_timer(room, pid, message.get("focus_min"), message.get("break_min")):
             await broadcast(room, event_message("timer", pid, me.name))
             await broadcast(room, room_message(room))
+    elif kind == "call_start":
+        if calls_enabled() and registry.start_call(room, pid, message.get("video")):
+            await send_call_token(room, pid, ws)
+            await broadcast(room, event_message("call_started", pid, me.name), skip=pid)
+            await broadcast(room, room_message(room))
+    elif kind == "call_join":
+        if calls_enabled() and registry.join_call(room, pid):
+            await send_call_token(room, pid, ws)
+            await broadcast(room, room_message(room))
+    elif kind == "call_decline":
+        call = room.call
+        if call is not None and registry.decline_call(room, pid):
+            await broadcast(room, event_message("call_declined", pid, me.name))
+            await broadcast(room, room_message(room))
+    elif kind == "call_leave":
+        call = room.call
+        if registry.leave_call(room, pid):
+            await broadcast(room, event_message("call_ended", call.by, call.by_name))
+        if call is not None:
+            await broadcast(room, room_message(room))
     elif kind == "leave":
-        registry.leave(room, pid)
+        call = room.call
+        registry.leave(room, pid)  # also hangs up
         if room.code in registry.rooms:
+            if call is not None and room.call is None:
+                await broadcast(room, event_message("call_ended", call.by, call.by_name), skip=pid)
             await broadcast(room, event_message("left", pid, me.name), skip=pid)
         return False
     else:

@@ -40,6 +40,17 @@ data class FeedItemDto(
 )
 
 @Serializable
+data class CallDto(
+    val id: String,
+    val by: String,
+    @SerialName("by_name") val byName: String,
+    val video: Boolean = false,
+    @SerialName("started_at") val startedAt: Long = 0,
+    val joined: List<String> = emptyList(),
+    val declined: List<String> = emptyList(),
+)
+
+@Serializable
 data class RoomDto(
     val code: String,
     /** Null while a private room waits for its host to start. */
@@ -50,6 +61,9 @@ data class RoomDto(
     @SerialName("call_url") val callUrl: String? = null,
     val participants: List<ParticipantDto> = emptyList(),
     val feed: List<FeedItemDto> = emptyList(),
+    /** In-app calls available here (the server has LiveKit keys and this is a private room). */
+    val calls: Boolean = false,
+    val call: CallDto? = null,
 ) {
     val isWaiting: Boolean get() = cycleStart == null
 }
@@ -59,6 +73,7 @@ sealed interface ServerMessage {
     data class RoomUpdate(val room: RoomDto, val serverNow: Long) : ServerMessage
     data class Event(val kind: String, val id: String, val name: String, val serverNow: Long) : ServerMessage
     data class Cheer(val from: String, val fromName: String, val to: String, val toName: String, val emoji: String, val serverNow: Long) : ServerMessage
+    data class CallToken(val callId: String, val url: String, val token: String) : ServerMessage
     data class Pong(val serverNow: Long) : ServerMessage
     data class Error(val code: String, val message: String) : ServerMessage
     data object Unknown : ServerMessage
@@ -78,6 +93,7 @@ fun parseServerMessage(text: String): ServerMessage = try {
             str("emoji").takeIf { it in REACTIONS } ?: REACTIONS[0],
             long("server_now"),
         )
+        "call_token" -> ServerMessage.CallToken(str("call_id"), str("url"), str("token"))
         "pong" -> ServerMessage.Pong(long("server_now"))
         "error" -> ServerMessage.Error(str("code"), str("message"))
         else -> ServerMessage.Unknown
@@ -128,6 +144,14 @@ object ClientMessages {
         put("break_min", breakMin)
     }.toString()
 
+    fun callStart(video: Boolean): String = buildJsonObject {
+        put("type", "call_start")
+        put("video", video)
+    }.toString()
+
+    val callJoin: String = """{"type":"call_join"}"""
+    val callDecline: String = """{"type":"call_decline"}"""
+    val callLeave: String = """{"type":"call_leave"}"""
     val start: String = """{"type":"start"}"""
     val ping: String = """{"type":"ping"}"""
     val leave: String = """{"type":"leave"}"""

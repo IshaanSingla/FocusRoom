@@ -1,6 +1,7 @@
 package io.github.ishaansingla.focusroom
 
 import android.app.Application
+import io.github.ishaansingla.focusroom.call.CallManager
 import io.github.ishaansingla.focusroom.data.FocusDatabase
 import io.github.ishaansingla.focusroom.data.Prefs
 import io.github.ishaansingla.focusroom.net.Api
@@ -30,4 +31,5 @@ class FocusRoomApplication : Application() {
     val database by lazy { FocusDatabase.create(this) }
     val api by lazy { Api(http) }
     val sessions by lazy { SessionManager(this, prefs, database.sessions(), RoomClient(http, appScope)) }
+    val calls by lazy { CallManager(this, sessions.client, appScope) }
 }

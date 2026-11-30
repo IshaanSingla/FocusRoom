@@ -25,6 +25,9 @@ android {
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "DEFAULT_SERVER", "\"$defaultServer\"")
+        // The calling engine ships native code per chip type. Real phones are ARM; x86_64 is
+        // only for the emulator. Dropping 32-bit x86 keeps the shared APK smaller.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -65,6 +68,10 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    // In-app voice/video calls. Media goes through LiveKit; our server only hands out passes.
+    implementation(libs.livekit.android)
+    // Knows whether the app is on screen (ring in-app vs. ring with a notification).
+    implementation(libs.androidx.lifecycle.process)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)

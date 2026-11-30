@@ -191,6 +191,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val roomEvents = sessions.client.events
 
+    val calls = graph.calls
+
+    fun showCallError(text: String) {
+        message = text
+    }
+
     val myName: String get() = name.value
 
     fun retryConnection() = sessions.client.reconnectNow()

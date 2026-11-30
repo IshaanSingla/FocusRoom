@@ -73,6 +73,7 @@ class SessionManager(
     fun abandon() = end()
 
     private fun end() {
+        (context.applicationContext as io.github.ishaansingla.focusroom.FocusRoomApplication).calls.hangUp()
         _active.value = null
         client.leave()
         context.stopService(Intent(context, FocusService::class.java))

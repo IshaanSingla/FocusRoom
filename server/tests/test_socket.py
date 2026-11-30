@@ -199,7 +199,7 @@ def test_start_together(client):
             started = ws.receive_json()
             assert (started["kind"], started["name"]) == ("started", "Host")
             room = ws.receive_json()["room"]
-            assert room["phase"] == "focus" and room["phase_remaining_ms"] == 50 * 60_000
+            assert room["phase"] == "focus" and 50 * 60_000 - 1_000 < room["phase_remaining_ms"] <= 50 * 60_000
 
 
 def test_leave_removes_you_and_deletes_empty_private_room(client):

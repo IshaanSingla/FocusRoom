@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.ishaansingla.focusroom.call.CallPhase
 import io.github.ishaansingla.focusroom.domain.cycleIndex
 import io.github.ishaansingla.focusroom.domain.formatCountdown
 import io.github.ishaansingla.focusroom.domain.roomPhase
@@ -125,6 +126,14 @@ fun RoomScreen(vm: MainViewModel) {
             val (text, buzz) = describe(event)
             popups += text
             if (buzz) buzz(context)
+        }
+    }
+    val call by vm.calls.state.collectAsState()
+    val callError = call.error
+    LaunchedEffect(callError) {
+        if (callError != null) {
+            popups += callError
+            vm.calls.clearError()
         }
     }
     LaunchedEffect(popups.firstOrNull()) {
@@ -237,15 +246,59 @@ fun RoomScreen(vm: MainViewModel) {
                 Hint("Your task: ${mine.label}", modifier = Modifier.fillMaxWidth())
             }
 
-            val callUrl = room?.callUrl
-            if (isPrivate && callUrl != null) {
+            val ongoing = room?.call
+            if (isPrivate && room?.calls == true) {
                 item {
-                    Column {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SecondaryButton("🎙 Voice call", onClick = { openCall(context, callUrl, vm.myName, video = false) }, modifier = Modifier.weight(1f))
-                            SecondaryButton("📹 Video call", onClick = { openCall(context, callUrl, vm.myName, video = true) }, modifier = Modifier.weight(1f))
+                    when {
+                        call.phase == CallPhase.INCOMING && !call.ring -> Banner(
+                            "${call.callerName} started a ${if (call.video) "video" else "voice"} call. It won't ring during focus.",
+                            background = Accent2_200,
+                            action = "Join",
+                            onAction = { withCallPermissions(context, call.video) { vm.calls.accept() } },
+                        )
+                        call.phase != CallPhase.NONE && call.minimized -> Banner(
+                            "You're in a call",
+                            background = Accent2_200,
+                            action = "Return",
+                            onAction = { vm.calls.setMinimized(false) },
+                        )
+                        call.phase == CallPhase.NONE && ongoing != null -> Banner(
+                            "Call in progress · ${ongoing.joined.size} in it",
+                            background = Accent2_200,
+                            action = "Join",
+                            onAction = { withCallPermissions(context, ongoing.video) { vm.calls.joinOngoing() } },
+                        )
+                        call.phase == CallPhase.NONE -> Column {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecondaryButton(
+                                    "🎙 Voice call",
+                                    onClick = { withCallPermissions(context, false) { vm.calls.startCall(video = false, roomLabel = roomLabel(session.roomCode)) } },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                SecondaryButton(
+                                    "📹 Video call",
+                                    onClick = { withCallPermissions(context, true) { vm.calls.startCall(video = true, roomLabel = roomLabel(session.roomCode)) } },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Hint(
+                                "Rings everyone in this room, but only during breaks. During focus they just see a quiet \"Join\".",
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
                         }
-                        Hint("Opens a free Jitsi call just for this room. Everyone in the room can join.", modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            } else {
+                val callUrl = room?.callUrl
+                if (isPrivate && callUrl != null) {
+                    item {
+                        Column {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecondaryButton("🎙 Voice call", onClick = { openCall(context, callUrl, vm.myName, video = false) }, modifier = Modifier.weight(1f))
+                                SecondaryButton("📹 Video call", onClick = { openCall(context, callUrl, vm.myName, video = true) }, modifier = Modifier.weight(1f))
+                            }
+                            Hint("Opens a free Jitsi call just for this room. Everyone in the room can join.", modifier = Modifier.padding(top = 4.dp))
+                        }
                     }
                 }
             }
@@ -309,6 +362,10 @@ fun RoomScreen(vm: MainViewModel) {
     }
 }
 
+private fun withCallPermissions(context: Context, video: Boolean, action: () -> Unit) {
+    (context as? io.github.ishaansingla.focusroom.MainActivity)?.withCallPermissions(video, action) ?: action()
+}
+
 /** Pop-up text, and whether it deserves a buzz. */
 private fun describe(event: RoomEvent): Pair<String, Boolean> = when (event) {
     is RoomEvent.Joined -> "${event.name} joined 👋" to true
@@ -316,6 +373,10 @@ private fun describe(event: RoomEvent): Pair<String, Boolean> = when (event) {
     is RoomEvent.Done -> "${event.name} finished their task 🎉" to true
     is RoomEvent.Started -> "${event.name} started the timer. Focus! 🎯" to true
     is RoomEvent.TimerChanged -> "${event.name} changed the timer" to false
+    is RoomEvent.CallStarted -> "${event.name} started a call 📞" to false
+    is RoomEvent.CallDeclined -> "${event.name} can't talk right now" to false
+    is RoomEvent.CallEnded -> "Call ended" to false
+    is RoomEvent.CallMissed -> "Missed call from ${event.name}" to false
     is RoomEvent.Cheer ->
         (if (event.toMe) "${event.fromName} sent you ${event.emoji}" else "${event.fromName} ${event.emoji} ${event.toName}") to event.toMe
 }
