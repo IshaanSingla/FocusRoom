@@ -4,7 +4,10 @@ import io.github.ishaansingla.focusroom.domain.roomSocketUrl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -18,7 +21,15 @@ import okhttp3.WebSocketListener
 
 enum class ConnectionStatus { IDLE, CONNECTING, CONNECTED, RECONNECTING, FAILED }
 
-data class CheerEvent(val fromName: String, val toName: String, val toMe: Boolean, val at: Long)
+/** Moments worth a pop-up: someone joined, finished, cheered... */
+sealed interface RoomEvent {
+    data class Joined(val name: String) : RoomEvent
+    data class Left(val name: String) : RoomEvent
+    data class Done(val name: String) : RoomEvent
+    data class Started(val name: String) : RoomEvent
+    data class TimerChanged(val name: String) : RoomEvent
+    data class Cheer(val fromName: String, val toName: String, val toMe: Boolean, val emoji: String) : RoomEvent
+}
 
 data class RoomState(
     val status: ConnectionStatus = ConnectionStatus.IDLE,
@@ -28,7 +39,6 @@ data class RoomState(
     val clockOffsetMs: Long = 0,
     /** Set when the server refused us for good (bad code, room full...). */
     val error: String? = null,
-    val lastCheer: CheerEvent? = null,
     val attempt: Int = 0,
 )
 
@@ -46,6 +56,9 @@ class RoomClient(
 ) {
     private val _state = MutableStateFlow(RoomState())
     val state: StateFlow<RoomState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<RoomEvent>(extraBufferCapacity = 32)
+    val events: SharedFlow<RoomEvent> = _events.asSharedFlow()
 
     private val lock = Any()
     private var socket: WebSocket? = null
@@ -76,7 +89,13 @@ class RoomClient(
         send(ClientMessages.update(status = value))
     }
 
-    fun cheer(participantId: String) = send(ClientMessages.cheer(participantId))
+    fun cheer(participantId: String, emoji: String) = send(ClientMessages.cheer(participantId, emoji))
+
+    fun note(text: String) = send(ClientMessages.note(text))
+
+    fun startTogether() = send(ClientMessages.start)
+
+    fun setTimer(focusMin: Int, breakMin: Int) = send(ClientMessages.timer(focusMin, breakMin))
 
     /** Tell the room we're leaving on purpose, then close. */
     fun leave() {
@@ -163,7 +182,7 @@ class RoomClient(
             if (!current(gen)) return
             val h = synchronized(lock) { hello } ?: return
             // Only set when reconnecting: we've been in this room before.
-            webSocket.send(ClientMessages.hello(h, restoreCycleStart = _state.value.room?.cycleStart))
+            webSocket.send(ClientMessages.hello(h, restore = _state.value.room))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -189,8 +208,23 @@ class RoomClient(
                     it.copy(room = message.room, clockOffsetMs = message.serverNow - now)
                 }
                 is ServerMessage.Pong -> _state.update { it.copy(clockOffsetMs = message.serverNow - now) }
-                is ServerMessage.Cheer -> _state.update {
-                    it.copy(lastCheer = CheerEvent(message.fromName, message.toName, message.to == it.you, now))
+                is ServerMessage.Cheer -> {
+                    val you = _state.value.you
+                    if (message.from != you) {
+                        _events.tryEmit(RoomEvent.Cheer(message.fromName, message.toName, message.to == you, message.emoji))
+                    }
+                }
+                is ServerMessage.Event -> {
+                    if (message.id != _state.value.you) {
+                        when (message.kind) {
+                            "joined" -> RoomEvent.Joined(message.name)
+                            "left" -> RoomEvent.Left(message.name)
+                            "done" -> RoomEvent.Done(message.name)
+                            "started" -> RoomEvent.Started(message.name)
+                            "timer" -> RoomEvent.TimerChanged(message.name)
+                            else -> null
+                        }?.let { _events.tryEmit(it) }
+                    }
                 }
                 is ServerMessage.Error -> when (message.code) {
                     "room_not_found" -> fail("That room doesn't exist any more.")

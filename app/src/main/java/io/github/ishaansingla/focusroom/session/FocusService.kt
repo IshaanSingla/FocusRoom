@@ -17,7 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import io.github.ishaansingla.focusroom.FocusRoomApplication
 import io.github.ishaansingla.focusroom.MainActivity
 import io.github.ishaansingla.focusroom.R
-import io.github.ishaansingla.focusroom.domain.phaseAt
+import io.github.ishaansingla.focusroom.domain.roomPhase
 import io.github.ishaansingla.focusroom.net.ConnectionStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -69,14 +69,18 @@ class FocusService : LifecycleService() {
                 room == null -> "Connecting…" to null
                 else -> {
                     val now = System.currentTimeMillis()
-                    val phase = phaseAt(room.cycleStart, room.focusMs, room.breakMs, now + state.clockOffsetMs)
-                    if (lastPhaseIsFocus != null && lastPhaseIsFocus != phase.isFocus) onPhaseChanged(phase.isFocus)
-                    lastPhaseIsFocus = phase.isFocus
+                    val phase = roomPhase(room, now + state.clockOffsetMs)
                     val others = room.participants.count { it.connected && it.id != state.you }
-                    val label = if (phase.isFocus) "Focus" else "Break"
                     val people = if (others == 0) "just you" else "with $others other${if (others == 1) "" else "s"}"
                     val reconnecting = if (state.status == ConnectionStatus.RECONNECTING) " · reconnecting…" else ""
-                    "$label · $people$reconnecting" to (now + phase.remainingMs)
+                    if (phase == null) {
+                        "Waiting to start · $people$reconnecting" to null
+                    } else {
+                        if (lastPhaseIsFocus != null && lastPhaseIsFocus != phase.isFocus) onPhaseChanged(phase.isFocus)
+                        lastPhaseIsFocus = phase.isFocus
+                        val label = if (phase.isFocus) "Focus" else "Break"
+                        "$label · $people$reconnecting" to (now + phase.remainingMs)
+                    }
                 }
             }
             // Only re-post when something visible changed (the chronometer ticks by itself).
@@ -90,8 +94,8 @@ class FocusService : LifecycleService() {
     }
 
     private fun onPhaseChanged(nowFocus: Boolean) {
-        val title = if (nowFocus) "Back to focus 🎯" else "Break time ☕"
-        val body = if (nowFocus) "Next 25 minutes: back to your goal." else "5 minutes. Stand up, drink water, look away from the screen."
+        val title = if (nowFocus) "Back to focus 🎯" else "Break time ☕ What did you get done?"
+        val body = if (nowFocus) "Back to your goal." else "Tap to tell the room, then stand up, drink water, look away from the screen."
         val notification = NotificationCompat.Builder(this, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_focus)
             .setContentTitle(title)

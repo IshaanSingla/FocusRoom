@@ -139,8 +139,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun createRoom() = launchBusy {
-        val code = graph.api.createRoom(serverUrl.value)
+    fun createRoom(focusMin: Int, breakMin: Int) = launchBusy {
+        val code = graph.api.createRoom(serverUrl.value, focusMin, breakMin)
         go(Screen.Goal(code))
     }
 
@@ -175,7 +175,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun cheer(participantId: String) = sessions.client.cheer(participantId)
+    fun cheer(participantId: String, emoji: String) = sessions.client.cheer(participantId, emoji)
+
+    /** Posts to the room feed. Returns false if there's nothing to post. */
+    fun postNote(text: String): Boolean {
+        val clean = text.trim().replace(Regex("\\s+"), " ").take(120)
+        if (clean.isEmpty()) return false
+        sessions.client.note(clean)
+        return true
+    }
+
+    fun startTogether() = sessions.client.startTogether()
+
+    fun setTimer(focusMin: Int, breakMin: Int) = sessions.client.setTimer(focusMin, breakMin)
+
+    val roomEvents = sessions.client.events
+
+    val myName: String get() = name.value
 
     fun retryConnection() = sessions.client.reconnectNow()
 

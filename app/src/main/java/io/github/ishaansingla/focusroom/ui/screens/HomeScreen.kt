@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +50,7 @@ import io.github.ishaansingla.focusroom.ui.components.OrganicCard
 import io.github.ishaansingla.focusroom.ui.components.PrimaryButton
 import io.github.ishaansingla.focusroom.ui.components.ScreenTitle
 import io.github.ishaansingla.focusroom.ui.components.SecondaryButton
+import io.github.ishaansingla.focusroom.ui.components.TimerPicker
 import io.github.ishaansingla.focusroom.ui.roomLabel
 import io.github.ishaansingla.focusroom.ui.theme.Accent2_200
 import io.github.ishaansingla.focusroom.ui.theme.ColorText
@@ -66,6 +68,8 @@ fun HomeScreen(vm: MainViewModel) {
     val active by vm.active.collectAsState()
     val stats by vm.stats.collectAsState()
     var code by rememberSaveable { mutableStateOf("") }
+    var focusMin by rememberSaveable { mutableIntStateOf(25) }
+    var breakMin by rememberSaveable { mutableIntStateOf(5) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -119,8 +123,13 @@ fun HomeScreen(vm: MainViewModel) {
         OrganicCard(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CardKicker("Private room · with friends")
-                Hint("Make a room and share its code. Its 25-minute timer starts when you create it.")
-                SecondaryButton(if (vm.busy) "Working…" else "Create a room", onClick = vm::createRoom, modifier = Modifier.fillMaxWidth())
+                Hint("Make a room, share its code, and start the timer together when everyone's in. Voice and video calls included.")
+                TimerPicker(focusMin, breakMin, onChange = { f, b -> focusMin = f; breakMin = b })
+                SecondaryButton(
+                    if (vm.busy) "Working…" else "Create a $focusMin / $breakMin room",
+                    onClick = { vm.createRoom(focusMin, breakMin) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FieldInput(
                         value = code,

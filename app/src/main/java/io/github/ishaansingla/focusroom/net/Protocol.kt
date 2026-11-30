@@ -3,16 +3,17 @@ package io.github.ishaansingla.focusroom.net
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-/** Wire format shared with server/app/main.py. */
+/** Wire format shared with server/app/main.py (see the protocol notes at the top of that file). */
 
 val ProtocolJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
+val REACTIONS = listOf("👏", "🔥", "💪", "☕")
 
 @Serializable
 data class ParticipantDto(
@@ -22,6 +23,7 @@ data class ParticipantDto(
     @SerialName("estimate_min") val estimateMin: Int? = null,
     val status: String = "focusing",
     @SerialName("joined_at") val joinedAt: Long = 0,
+    @SerialName("started_at") val startedAt: Long = 0,
     val connected: Boolean = true,
     val cheers: Int = 0,
 ) {
@@ -29,18 +31,34 @@ data class ParticipantDto(
 }
 
 @Serializable
+data class FeedItemDto(
+    val id: Int,
+    val by: String,
+    val name: String,
+    val text: String,
+    val at: Long,
+)
+
+@Serializable
 data class RoomDto(
     val code: String,
-    @SerialName("cycle_start") val cycleStart: Long,
+    /** Null while a private room waits for its host to start. */
+    @SerialName("cycle_start") val cycleStart: Long? = null,
     @SerialName("focus_ms") val focusMs: Long,
     @SerialName("break_ms") val breakMs: Long,
+    val host: String? = null,
+    @SerialName("call_url") val callUrl: String? = null,
     val participants: List<ParticipantDto> = emptyList(),
-)
+    val feed: List<FeedItemDto> = emptyList(),
+) {
+    val isWaiting: Boolean get() = cycleStart == null
+}
 
 sealed interface ServerMessage {
     data class Welcome(val you: String, val room: RoomDto, val serverNow: Long) : ServerMessage
     data class RoomUpdate(val room: RoomDto, val serverNow: Long) : ServerMessage
-    data class Cheer(val from: String, val fromName: String, val to: String, val toName: String, val serverNow: Long) : ServerMessage
+    data class Event(val kind: String, val id: String, val name: String, val serverNow: Long) : ServerMessage
+    data class Cheer(val from: String, val fromName: String, val to: String, val toName: String, val emoji: String, val serverNow: Long) : ServerMessage
     data class Pong(val serverNow: Long) : ServerMessage
     data class Error(val code: String, val message: String) : ServerMessage
     data object Unknown : ServerMessage
@@ -54,7 +72,12 @@ fun parseServerMessage(text: String): ServerMessage = try {
     when (str("type")) {
         "welcome" -> ServerMessage.Welcome(str("you"), room(), long("server_now"))
         "room" -> ServerMessage.RoomUpdate(room(), long("server_now"))
-        "cheer" -> ServerMessage.Cheer(str("from"), str("from_name"), str("to"), str("to_name"), long("server_now"))
+        "event" -> ServerMessage.Event(str("kind"), str("id"), str("name"), long("server_now"))
+        "cheer" -> ServerMessage.Cheer(
+            str("from"), str("from_name"), str("to"), str("to_name"),
+            str("emoji").takeIf { it in REACTIONS } ?: REACTIONS[0],
+            long("server_now"),
+        )
         "pong" -> ServerMessage.Pong(long("server_now"))
         "error" -> ServerMessage.Error(str("code"), str("message"))
         else -> ServerMessage.Unknown
@@ -63,17 +86,22 @@ fun parseServerMessage(text: String): ServerMessage = try {
     ServerMessage.Unknown
 }
 
-data class Hello(val id: String, val name: String, val goal: String, val estimateMin: Int?)
+data class Hello(val id: String, val name: String, val goal: String, val estimateMin: Int?, val startedAt: Long? = null)
 
 object ClientMessages {
-    /** [restoreCycleStart]: on a reconnect, the room's timer as we last saw it, so a restarted server can rebuild the room. */
-    fun hello(h: Hello, restoreCycleStart: Long? = null): String = buildJsonObject {
+    /** [restore]: on a reconnect, the room as we last saw it, so a restarted server can rebuild it. */
+    fun hello(h: Hello, restore: RoomDto? = null): String = buildJsonObject {
         put("type", "hello")
         put("id", h.id)
         put("name", h.name)
         put("goal", h.goal)
         h.estimateMin?.let { put("estimate_min", it) }
-        restoreCycleStart?.let { put("restore_cycle_start", it) }
+        h.startedAt?.let { put("started_at", it) }
+        if (restore != null) {
+            put("restore_cycle_start", restore.cycleStart ?: -1L)
+            put("restore_focus_min", restore.focusMs / 60_000)
+            put("restore_break_min", restore.breakMs / 60_000)
+        }
     }.toString()
 
     fun update(goal: String? = null, estimateMin: Int? = null, status: String? = null): String = buildJsonObject {
@@ -83,9 +111,24 @@ object ClientMessages {
         status?.let { put("status", it) }
     }.toString()
 
-    fun cheer(to: String): String = JsonObject(mapOf("type" to json("cheer"), "to" to json(to))).toString()
+    fun cheer(to: String, emoji: String = REACTIONS[0]): String = buildJsonObject {
+        put("type", "cheer")
+        put("to", to)
+        put("emoji", emoji)
+    }.toString()
+
+    fun note(text: String): String = buildJsonObject {
+        put("type", "note")
+        put("text", text)
+    }.toString()
+
+    fun timer(focusMin: Int, breakMin: Int): String = buildJsonObject {
+        put("type", "timer")
+        put("focus_min", focusMin)
+        put("break_min", breakMin)
+    }.toString()
+
+    val start: String = """{"type":"start"}"""
     val ping: String = """{"type":"ping"}"""
     val leave: String = """{"type":"leave"}"""
-
-    private fun json(s: String) = kotlinx.serialization.json.JsonPrimitive(s)
 }

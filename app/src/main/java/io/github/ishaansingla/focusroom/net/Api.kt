@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -15,8 +16,11 @@ class ApiException(message: String) : Exception(message)
 /** The few plain HTTP calls: create a room, check a code exists, health. */
 class Api(private val http: OkHttpClient) {
 
-    suspend fun createRoom(server: String): String = call(
-        Request.Builder().url("$server/rooms").post(ByteArray(0).toRequestBody()).build(),
+    suspend fun createRoom(server: String, focusMin: Int, breakMin: Int): String = call(
+        Request.Builder()
+            .url("$server/rooms")
+            .post("""{"focus_min":$focusMin,"break_min":$breakMin}""".toRequestBody("application/json".toMediaType()))
+            .build(),
     ) { code, body ->
         if (code != 201) throw ApiException("The server couldn't create a room right now.")
         ProtocolJson.parseToJsonElement(body).jsonObject.getValue("code").jsonPrimitive.content

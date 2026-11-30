@@ -35,8 +35,9 @@ class SessionManager(
     val active: StateFlow<ActiveSession?> = _active.asStateFlow()
 
     suspend fun start(server: String, roomCode: String, goal: String, estimateMin: Int) {
-        val hello = Hello(prefs.deviceId(), prefs.name.first(), goal, estimateMin)
-        _active.value = ActiveSession(roomCode, goal, estimateMin, clock())
+        val startedAt = clock()
+        val hello = Hello(prefs.deviceId(), prefs.name.first(), goal, estimateMin, startedAt)
+        _active.value = ActiveSession(roomCode, goal, estimateMin, startedAt)
         client.connect(server, roomCode, hello)
         ContextCompat.startForegroundService(context, Intent(context, FocusService::class.java))
     }

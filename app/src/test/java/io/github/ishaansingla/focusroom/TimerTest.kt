@@ -46,4 +46,26 @@ class TimerTest {
         assertEquals("0:00", formatCountdown(-50))
         assertEquals("4:05", formatCountdown(244_001))
     }
+
+    @Test fun waitingRoomHasNoPhase() {
+        val waiting = io.github.ishaansingla.focusroom.net.RoomDto("K7P2QX", null, focus, brk)
+        assertEquals(null, io.github.ishaansingla.focusroom.domain.roomPhase(waiting, 123))
+    }
+
+    @Test fun eachBreakIsItsOwnCycle() {
+        val idx = { t: Long -> io.github.ishaansingla.focusroom.domain.cycleIndex(1_000, focus, brk, t) }
+        assertEquals(0, idx(1_000 + focus))            // first break
+        assertEquals(0, idx(1_000 + focus + brk - 1))  // still the first break
+        assertEquals(1, idx(1_000 + 2 * focus + brk))  // second break
+    }
+
+    @Test fun progressLabels() {
+        val p = { min: Int, est: Int? -> io.github.ishaansingla.focusroom.domain.taskProgress(0, est, min * 60_000L) }
+        assertEquals("18 of 30 min", p(18, 30).label)
+        assertEquals(0.6f, p(18, 30).fraction, 0.001f)
+        assertEquals("35 min · 5 over the guess", p(35, 30).label)
+        assertTrue(p(35, 30).isOver)
+        assertEquals("7 min", p(7, null).label)
+        assertEquals(0, io.github.ishaansingla.focusroom.domain.taskProgress(5_000, 30, 0).elapsedMin) // clock skew
+    }
 }

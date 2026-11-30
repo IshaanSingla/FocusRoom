@@ -17,7 +17,15 @@ Part of a set of ADHD helper apps, alongside Bionic Reader (reading) and Impulse
 - **Main room**: open to everyone, focus blocks line up with the clock (:00–:25, :30–:55).
 - **Private rooms**: create one, share its 6-character code with friends.
 - **Live presence**: who's here, what they're working on, focusing / done / away.
-- **Cheers 👏**: a tap of encouragement for someone in your room.
+- **Reactions 👏 🔥 💪 ☕**: a tap of encouragement for someone in your room.
+- **Room moments**: "Priya joined 👋", "Priya finished her task 🎉" pop up with a small buzz.
+- **Live progress**: everyone's bar of time spent against their own guess ("18 of 30 min").
+- **Break check-ins**: when a break starts, everyone is asked "What did you get done?" and
+  the answers appear in the room's update feed.
+- **Private rooms you control**: pick the timer (25/5, 50/10, 15/3, 90/15 or custom), and
+  the timer waits until the host taps **Start together**.
+- **Voice and video calls** in private rooms, through a free Jitsi call made just for that
+  room (no account needed). The main room has no calls: it's strangers.
 - **Shared timer** in the app and in a notification, with a buzz when focus turns into a
   break and back. Works with the screen off.
 - **Check-in**: done / partly / not yet, guessed vs actual time.
@@ -40,6 +48,10 @@ computes the phase and time left from that and the current time (corrected by th
 server's clock in each message). So everyone sees the same countdown, even after joining
 late, reconnecting, or missing messages.
 
+**Nothing piles up.** Rooms live only in memory. A private room is deleted when its last
+person leaves (or 90 s after everyone's connection drops), rooms nobody joined expire
+after 30 minutes, and each feed keeps its last 30 updates.
+
 **Presence is in memory.** It's live data, so a server restart only means apps reconnect.
 Apps reconnect automatically (1, 2, 4, 8, 15 s backoff), and someone whose connection
 drops stays in the list as "away" for 90 seconds. If the server restarted, a reconnecting
@@ -54,7 +66,7 @@ The protocol is documented at the top of [`server/app/main.py`](server/app/main.
 ```bash
 cd server
 uv venv --python 3.12 .venv && uv pip install -p .venv -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 36 tests
+.venv/bin/python -m pytest -q          # 54 tests
 .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -73,7 +85,7 @@ Phones on the same Wi-Fi can then use `http://<laptop IP>:8000` (find the IP wit
 ### Android app
 
 ```bash
-./gradlew :app:testDebugUnitTest                                   # 23 tests
+./gradlew :app:testDebugUnitTest                                   # 29 tests
 ./gradlew :app:installDebug -PfocusroomServer=https://<name>.onrender.com
 ```
 

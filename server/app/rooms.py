@@ -6,6 +6,9 @@ Timer design: the server never "ticks". Each room only stores when its
 focus/break cycle started (``cycle_start``). Anyone can work out the current
 phase and time left from that and the current time, so every phone shows the
 same countdown even if it joined late, reconnected, or missed messages.
+
+A private room starts *waiting* (``cycle_start`` is None) until its host taps
+"Start together", so friends begin their first focus block at the same moment.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from __future__ import annotations
 import re
 import secrets
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -27,8 +31,15 @@ MAX_PARTICIPANTS = 50
 MAX_ROOMS = 2_000
 NAME_MAX = 24
 GOAL_MAX = 80
+NOTE_MAX = 120
+FEED_LENGTH = 30
+NOTE_COOLDOWN_MS = 10_000
 ESTIMATE_MIN, ESTIMATE_MAX = 1, 600
 STATUSES = ("focusing", "done")
+REACTIONS = ("👏", "🔥", "💪", "☕")
+FOCUS_MIN_RANGE = (5, 120)  # minutes
+BREAK_MIN_RANGE = (1, 30)
+DAY_MS = 24 * 3_600_000
 
 # A participant whose connection dropped is kept this long, so a flaky network
 # or a quick app switch doesn't make them vanish and reappear.
@@ -61,6 +72,20 @@ def clean_estimate(value: object) -> int | None:
     return minutes
 
 
+def clean_past_time(value: object, now: int, max_age_ms: int) -> int | None:
+    """A client-supplied timestamp, if it's plausible (not in the future, not ancient)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    # Allow a minute of clock skew between phone and server.
+    return value if now - max_age_ms <= value <= now + 60_000 else None
+
+
+def clean_minutes(value: object, bounds: tuple[int, int], default: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return max(bounds[0], min(bounds[1], int(value)))
+
+
 def normalize_code(code: str) -> str:
     return code.strip().upper()
 
@@ -81,9 +106,11 @@ class Participant:
     estimate_min: int | None = None
     status: str = "focusing"
     joined_at: int = 0
+    started_at: int = 0
     connected: bool = True
     last_seen: int = 0
     cheers: int = 0
+    last_note_at: int = 0
 
     def public(self) -> dict:
         return {
@@ -93,6 +120,7 @@ class Participant:
             "estimate_min": self.estimate_min,
             "status": self.status,
             "joined_at": self.joined_at,
+            "started_at": self.started_at,
             "connected": self.connected,
             "cheers": self.cheers,
         }
@@ -101,24 +129,31 @@ class Participant:
 @dataclass
 class Room:
     code: str
-    cycle_start: int
+    cycle_start: int | None
     created_at: int
     permanent: bool = False
     focus_ms: int = FOCUS_MS
     break_ms: int = BREAK_MS
+    host: str | None = None
+    call_id: str | None = None
     participants: dict[str, Participant] = field(default_factory=dict)
+    feed: deque = field(default_factory=lambda: deque(maxlen=FEED_LENGTH))
+    next_note_id: int = 1
 
     def phase_at(self, now: int) -> tuple[str, int]:
-        """("focus" | "break", milliseconds left in that phase)."""
+        """("focus" | "break" | "waiting", milliseconds left in that phase)."""
+        if self.cycle_start is None:
+            return "waiting", 0
         period = self.focus_ms + self.break_ms
         position = (now - self.cycle_start) % period
         if position < self.focus_ms:
             return "focus", self.focus_ms - position
         return "break", period - position
 
-    def snapshot(self, now: int) -> dict:
+    def snapshot(self, now: int, call_base: str | None = None) -> dict:
         phase, remaining = self.phase_at(now)
         people = sorted(self.participants.values(), key=lambda p: (p.joined_at, p.id))
+        call_url = f"{call_base}/FocusRoom-{self.call_id}" if call_base and self.call_id else None
         return {
             "code": self.code,
             "cycle_start": self.cycle_start,
@@ -126,8 +161,20 @@ class Room:
             "break_ms": self.break_ms,
             "phase": phase,
             "phase_remaining_ms": remaining,
+            "host": self.host,
+            "call_url": call_url,
             "participants": [p.public() for p in people],
+            "feed": list(self.feed),
         }
+
+    def pick_new_host(self) -> None:
+        """Hand hosting to whoever has been here longest, preferring people still connected."""
+        if self.permanent:
+            return
+        if self.host in self.participants and self.participants[self.host].connected:
+            return
+        candidates = sorted(self.participants.values(), key=lambda p: (not p.connected, p.joined_at, p.id))
+        self.host = candidates[0].id if candidates else None
 
 
 class Registry:
@@ -142,25 +189,35 @@ class Registry:
     def get(self, code: str) -> Room | None:
         return self.rooms.get(normalize_code(code))
 
-    def create_room(self) -> Room:
+    def _new_private_room(self, code: str, cycle_start: int | None, focus_min: object = None, break_min: object = None) -> Room:
+        now = self.clock()
+        room = Room(
+            code,
+            cycle_start=cycle_start,
+            created_at=now,
+            call_id=secrets.token_hex(6),
+            focus_ms=clean_minutes(focus_min, FOCUS_MIN_RANGE, FOCUS_MS // 60_000) * 60_000,
+            break_ms=clean_minutes(break_min, BREAK_MIN_RANGE, BREAK_MS // 60_000) * 60_000,
+        )
+        self.rooms[code] = room
+        return room
+
+    def create_room(self, focus_min: object = None, break_min: object = None) -> Room:
         if len(self.rooms) >= MAX_ROOMS:
             raise TooManyRooms()
         while True:
             code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
             if code not in self.rooms:
                 break
-        now = self.clock()
-        # A private room starts a fresh 25-minute focus block the moment it's made.
-        room = Room(code, cycle_start=now, created_at=now)
-        self.rooms[code] = room
-        return room
+        # Waiting until the host taps "Start together".
+        return self._new_private_room(code, cycle_start=None, focus_min=focus_min, break_min=break_min)
 
-    def restore_room(self, code: str, cycle_start: object) -> Room | None:
+    def restore_room(self, code: str, cycle_start: object, focus_min: object = None, break_min: object = None) -> Room | None:
         """Re-create a private room after a server restart, keeping its timer.
 
-        Only reconnecting apps ask for this (they remember the room's cycle start), so a
-        mistyped code from the join screen can't create rooms: that path checks
-        GET /rooms/{code} first.
+        Only reconnecting apps ask for this (they remember the room's cycle start, or
+        -1 if it was still waiting), so a mistyped code from the join screen can't
+        create rooms: that path checks GET /rooms/{code} first.
         """
         code = normalize_code(code)
         if code in self.rooms:
@@ -170,15 +227,26 @@ class Registry:
         if len(self.rooms) >= MAX_ROOMS:
             return None
         now = self.clock()
-        start = cycle_start if isinstance(cycle_start, int) and not isinstance(cycle_start, bool) else now
-        if not (now - 7 * 24 * 3_600_000 <= start <= now):
-            start = now
-        room = Room(code, cycle_start=start, created_at=now)
-        self.rooms[code] = room
-        return room
+        if cycle_start == -1:
+            start = None
+        else:
+            start = clean_past_time(cycle_start, now, 7 * DAY_MS)
+            if start is None or start > now:
+                start = now
+        return self._new_private_room(code, cycle_start=start, focus_min=focus_min, break_min=break_min)
 
-    def join(self, room: Room, pid: str, name: str, goal: object = "", estimate: object = None) -> Participant:
+    def join(
+        self,
+        room: Room,
+        pid: str,
+        name: str,
+        goal: object = "",
+        estimate: object = None,
+        started_at: object = None,
+    ) -> tuple[Participant, bool]:
+        """Add someone, or re-attach them if they're reconnecting. Returns (participant, is_new)."""
         now = self.clock()
+        started = clean_past_time(started_at, now, DAY_MS)
         existing = room.participants.get(pid)
         if existing is not None:
             # Same person reconnecting (or a second tab): keep their place and cheers.
@@ -187,7 +255,10 @@ class Registry:
             existing.estimate_min = clean_estimate(estimate)
             existing.connected = True
             existing.last_seen = now
-            return existing
+            if started is not None:
+                existing.started_at = min(started, now)
+            room.pick_new_host()
+            return existing, False
         if len(room.participants) >= MAX_PARTICIPANTS:
             raise RoomFull()
         participant = Participant(
@@ -196,16 +267,39 @@ class Registry:
             goal=clean_text(goal, GOAL_MAX),
             estimate_min=clean_estimate(estimate),
             joined_at=now,
+            started_at=min(started, now) if started is not None else now,
             last_seen=now,
         )
         room.participants[pid] = participant
-        return participant
+        if not room.permanent and room.host is None:
+            room.host = pid
+        room.pick_new_host()
+        return participant, True
 
-    def update(self, room: Room, pid: str, data: dict) -> bool:
-        """Apply the fields present in ``data``. Returns True if anything changed."""
+    def start(self, room: Room, pid: str) -> bool:
+        """Start a waiting room's timer. The host can; anyone can if the host is away."""
+        if room.cycle_start is not None or pid not in room.participants:
+            return False
+        host = room.participants.get(room.host) if room.host else None
+        if host is not None and host.connected and host.id != pid:
+            return False
+        room.cycle_start = self.clock()
+        return True
+
+    def set_timer(self, room: Room, pid: str, focus_min: object, break_min: object) -> bool:
+        """Host changes focus/break length. Only before starting, so nobody's block jumps."""
+        if room.permanent or room.cycle_start is not None or pid != room.host:
+            return False
+        before = (room.focus_ms, room.break_ms)
+        room.focus_ms = clean_minutes(focus_min, FOCUS_MIN_RANGE, room.focus_ms // 60_000) * 60_000
+        room.break_ms = clean_minutes(break_min, BREAK_MIN_RANGE, room.break_ms // 60_000) * 60_000
+        return (room.focus_ms, room.break_ms) != before
+
+    def update(self, room: Room, pid: str, data: dict) -> tuple[bool, bool]:
+        """Apply the fields present in ``data``. Returns (anything changed, just became done)."""
         participant = room.participants.get(pid)
         if participant is None:
-            return False
+            return False, False
         before = participant.public()
         if "goal" in data:
             participant.goal = clean_text(data["goal"], GOAL_MAX)
@@ -214,7 +308,21 @@ class Registry:
         if data.get("status") in STATUSES:
             participant.status = data["status"]
         participant.last_seen = self.clock()
-        return participant.public() != before
+        became_done = before["status"] != "done" and participant.status == "done"
+        return participant.public() != before, became_done
+
+    def add_note(self, room: Room, pid: str, text: object) -> dict | None:
+        """A one-line update for the room feed ("Finished Q1 and Q2"). Rate-limited."""
+        participant = room.participants.get(pid)
+        note = clean_text(text, NOTE_MAX)
+        now = self.clock()
+        if participant is None or not note or now - participant.last_note_at < NOTE_COOLDOWN_MS:
+            return None
+        participant.last_note_at = now
+        item = {"id": room.next_note_id, "by": pid, "name": participant.name, "text": note, "at": now}
+        room.next_note_id += 1
+        room.feed.append(item)
+        return item
 
     def disconnect(self, room: Room, pid: str) -> bool:
         participant = room.participants.get(pid)
@@ -222,35 +330,36 @@ class Registry:
             return False
         participant.connected = False
         participant.last_seen = self.clock()
+        room.pick_new_host()
         return True
 
-    def leave(self, room: Room, pid: str) -> bool:
-        removed = room.participants.pop(pid, None) is not None
+    def leave(self, room: Room, pid: str) -> Participant | None:
+        removed = room.participants.pop(pid, None)
         if not room.participants and not room.permanent:
             self.rooms.pop(room.code, None)
+        else:
+            room.pick_new_host()
         return removed
 
-    def sweep(self) -> set[str]:
+    def sweep(self) -> dict[str, list[Participant]]:
         """Drop people who never came back and abandoned rooms.
 
-        Returns the codes of rooms that still exist and whose member list changed.
+        Returns, for rooms that still exist, the people who were removed.
         """
         now = self.clock()
-        changed: set[str] = set()
+        removed: dict[str, list[Participant]] = {}
         for code, room in list(self.rooms.items()):
             gone = [
-                pid
-                for pid, p in room.participants.items()
+                p
+                for p in room.participants.values()
                 if not p.connected and now - p.last_seen > RECONNECT_GRACE_MS
             ]
-            for pid in gone:
-                del room.participants[pid]
-            if room.permanent:
-                if gone:
-                    changed.add(code)
-                continue
-            if not room.participants and (gone or now - room.created_at > EMPTY_ROOM_TTL_MS):
+            for p in gone:
+                del room.participants[p.id]
+            if not room.permanent and not room.participants and (gone or now - room.created_at > EMPTY_ROOM_TTL_MS):
                 del self.rooms[code]
-            elif gone:
-                changed.add(code)
-        return changed
+                continue
+            if gone:
+                room.pick_new_host()
+                removed[code] = gone
+        return removed

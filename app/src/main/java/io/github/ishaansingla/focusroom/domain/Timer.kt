@@ -22,3 +22,25 @@ fun formatCountdown(ms: Long): String {
     val totalSeconds = ((ms.coerceAtLeast(0) + 999) / 1000)
     return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }
+
+/** The room's current phase, or null while a private room waits to be started. */
+fun roomPhase(room: io.github.ishaansingla.focusroom.net.RoomDto, serverNow: Long): Phase? =
+    room.cycleStart?.let { phaseAt(it, room.focusMs, room.breakMs, serverNow) }
+
+/** Which focus/break cycle we're in: lets the app ask "what did you get done?" once per break. */
+fun cycleIndex(cycleStart: Long, focusMs: Long, breakMs: Long, now: Long): Long =
+    Math.floorDiv(now - cycleStart, focusMs + breakMs)
+
+/** Progress of someone's task against their guess, for the room list. */
+data class TaskProgress(val elapsedMin: Int, val estimateMin: Int?) {
+    val fraction: Float get() = if (estimateMin == null || estimateMin <= 0) 0f else elapsedMin.toFloat() / estimateMin
+    val isOver: Boolean get() = estimateMin != null && elapsedMin > estimateMin
+    val label: String get() = when {
+        estimateMin == null -> "$elapsedMin min"
+        isOver -> "$elapsedMin min · ${elapsedMin - estimateMin} over the guess"
+        else -> "$elapsedMin of $estimateMin min"
+    }
+}
+
+fun taskProgress(startedAt: Long, estimateMin: Int?, serverNow: Long): TaskProgress =
+    TaskProgress(((serverNow - startedAt).coerceAtLeast(0) / 60_000).toInt(), estimateMin)
