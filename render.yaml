@@ -1,0 +1,15 @@
+# Render blueprint: New → Blueprint → pick this repo, or create a Web Service by hand
+# with the same settings (root directory "server").
+services:
+  - type: web
+    name: focusroom
+    runtime: python
+    plan: free
+    rootDir: server
+    buildCommand: pip install -r requirements.txt
+    # One worker: room state is in memory, so every socket must reach the same process.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-max-size 16384 --proxy-headers
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8

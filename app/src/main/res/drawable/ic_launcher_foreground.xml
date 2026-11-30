@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A timer ring three-quarters done, you in the middle, and a friend at the gap. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M54,35 A19,19 0 1,1 35,54"
+        android:strokeColor="#FFF9F4ED" android:strokeWidth="7" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:fillColor="#FFF9F4ED" android:pathData="M54,54m-6.5,0a6.5,6.5 0 1,0 13,0a6.5,6.5 0 1,0 -13,0" />
+    <path android:fillColor="#FFF9F4ED" android:pathData="M40.6,40.6m-4,0a4,4 0 1,0 8,0a4,4 0 1,0 -8,0" />
+</vector>
